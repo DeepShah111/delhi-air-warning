@@ -1,0 +1,53 @@
+"""Compare models on validation, then score the winner once on the test period."""
+import joblib
+import numpy as np
+import pandas as pd
+from catboost import CatBoostClassifier
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import (average_precision_score, f1_score,
+                             precision_score, recall_score)
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from . import config as C
+from .features import FEATURE_DROP
+
+def split(df):
+    d = df.target_date
+    return (df[d <= C.TRAIN_END], df[(d > C.TRAIN_END) & (d <= C.VAL_END)], df[d > C.VAL_END])
+
+def scores(part, pred, prob=None):
+    severe = part.next_aqi > C.SEVERE
+    return {"recall": recall_score(part.target, pred), "precision": precision_score(part.target, pred, zero_division=0),
+            "f1": f1_score(part.target, pred), "pr_auc": None if prob is None else average_precision_score(part.target, prob),
+            "severe_recall": pred[severe].mean() if severe.any() else None, "severe_rows": int(severe.sum())}
+
+def run(df, out):
+    train, val, test = split(df)
+    cols = [c for c in df.columns if c not in FEATURE_DROP]
+    models = {
+        "logistic": make_pipeline(SimpleImputer(), StandardScaler(), LogisticRegression(max_iter=2000)),
+        "random_forest": make_pipeline(SimpleImputer(), RandomForestClassifier(
+            n_estimators=300, min_samples_leaf=5, random_state=42, n_jobs=-1)),
+        "catboost": CatBoostClassifier(iterations=500, depth=5, learning_rate=0.03, random_seed=42, verbose=0),
+    }
+    table = {"baseline (tomorrow = today)": scores(val, (val.aqi > C.VERY_POOR).to_numpy())}
+    cuts = {}
+    for name, m in models.items():
+        m.fit(train[cols], train.target)
+        p = m.predict_proba(val[cols])[:, 1]
+        grid = np.arange(0.1, 0.91, 0.02)
+        cuts[name] = max(grid, key=lambda t: f1_score(val.target, p >= t))
+        table[name] = scores(val, p >= cuts[name], p)
+    val_table = pd.DataFrame(table).T
+    best = val_table.drop(index="baseline (tomorrow = today)").pr_auc.astype(float).idxmax()
+    p = models[best].predict_proba(test[cols])[:, 1]
+    test_table = pd.DataFrame({
+        "baseline": scores(test, (test.aqi > C.VERY_POOR).to_numpy()),
+        best: scores(test, p >= cuts[best], p)}).T
+    val_table.to_csv(out / "validation.csv")
+    test_table.to_csv(out / "test.csv")
+    test[["date", "target_date", "station", "target", "next_aqi"]].assign(prob=p).to_csv(out / "predictions.csv", index=False)
+    joblib.dump({"model": models[best], "features": cols, "threshold": float(cuts[best])}, out / "model.joblib")
+    return val_table, test_table
