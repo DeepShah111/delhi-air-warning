@@ -21,9 +21,21 @@ def scores(part, pred, prob=None):
     severe = part.next_aqi > C.SEVERE
     return {"recall": recall_score(part.target, pred), "precision": precision_score(part.target, pred, zero_division=0),
             "f1": f1_score(part.target, pred), "pr_auc": None if prob is None else average_precision_score(part.target, prob),
+            "missed": int(((np.asarray(part.target) == 1) & ~np.asarray(pred)).sum()),
+            "false_alarms": int(((np.asarray(part.target) == 0) & np.asarray(pred)).sum()),
             "severe_recall": pred[severe].mean() if severe.any() else None, "severe_rows": int(severe.sum())}
 
-def run(df, out):
+def pick_cut(y, p, miss_cost=None):
+    """Threshold maximising F1, or minimising miss_cost*missed + false_alarms."""
+    def value(t):
+        pred = p >= t
+        if miss_cost is None:
+            return f1_score(y, pred)
+        y_ = np.asarray(y)
+        return -(miss_cost * ((y_ == 1) & ~pred).sum() + ((y_ == 0) & pred).sum())
+    return max(np.arange(0.05, 0.96, 0.01), key=value)
+
+def run(df, out, miss_cost=None, tag=""):
     train, val, test = split(df)
     cols = [c for c in df.columns if c not in FEATURE_DROP]
     models = {
@@ -37,8 +49,7 @@ def run(df, out):
     for name, m in models.items():
         m.fit(train[cols], train.target)
         p = m.predict_proba(val[cols])[:, 1]
-        grid = np.arange(0.1, 0.91, 0.02)
-        cuts[name] = max(grid, key=lambda t: f1_score(val.target, p >= t))
+        cuts[name] = pick_cut(val.target, p, miss_cost)
         table[name] = scores(val, p >= cuts[name], p)
     val_table = pd.DataFrame(table).T
     best = val_table.drop(index="baseline (tomorrow = today)").pr_auc.astype(float).idxmax()
@@ -46,8 +57,8 @@ def run(df, out):
     test_table = pd.DataFrame({
         "baseline": scores(test, (test.aqi > C.VERY_POOR).to_numpy()),
         best: scores(test, p >= cuts[best], p)}).T
-    val_table.to_csv(out / "validation.csv")
-    test_table.to_csv(out / "test.csv")
-    test[["date", "target_date", "station", "target", "next_aqi"]].assign(prob=p).to_csv(out / "predictions.csv", index=False)
-    joblib.dump({"model": models[best], "features": cols, "threshold": float(cuts[best])}, out / "model.joblib")
+    val_table.to_csv(out / f"validation{tag}.csv")
+    test_table.to_csv(out / f"test{tag}.csv")
+    test[["date", "target_date", "station", "target", "next_aqi"]].assign(prob=p).to_csv(out / f"predictions{tag}.csv", index=False)
+    joblib.dump({"model": models[best], "features": cols, "threshold": float(cuts[best]), "catboost": models["catboost"], "best": best}, out / f"model{tag}.joblib")
     return val_table, test_table
