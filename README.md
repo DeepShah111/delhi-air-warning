@@ -17,6 +17,7 @@ Can we warn one to three days ahead that air will turn Very Poor, and how many b
 - **Models:** baseline "tomorrow = today", logistic regression, random forest, CatBoost.
 - **Alert cost:** the threshold can be chosen by weighing a missed bad day against a false alarm.
 - **Explanations:** SHAP values from CatBoost.
+- **Uncertainty:** day-level bootstrap confidence intervals and a calibration check on the test period.
 
 ## Results (test period 2024-25)
 | Horizon | Baseline F1 | Best model F1 | Bad days caught (baseline → model) |
@@ -26,6 +27,7 @@ Can we warn one to three days ahead that air will turn Very Poor, and how many b
 | 3 days | 0.753 | 0.771 | 75.2% → 76.6% |
 
 - The gain is real but modest, because smog episodes persist and "tomorrow = today" is a strong baseline. It shrinks as the horizon grows.
+- **How sure are we?** A day-level bootstrap (2,000 resamples) gives +7.1 points more Very Poor+ days caught than the baseline (95% CI +4.6 to +10.0) and +2.2 F1 points (95% CI +0.3 to +4.3). Probabilities are well calibrated: Brier score 0.055, expected calibration error 0.014.
 - Weighting a missed bad day 5x a false alarm (an assumption) cut missed days from 116 to 41 at the cost of 224 false alarms instead of 115.
 - Today's AQI is the strongest predictor, followed by rainfall, the 7-day average, wind speed and city-wide AQI.
 - Most misses occur in March-June, when bad days are rare. Winter episodes are caught reliably.
@@ -41,7 +43,7 @@ pip install -r requirements.txt
 pytest tests
 streamlit run app.py
 ```
-Notebooks (run in Colab with data in Google Drive): `01_eda`, `02_model`, `03_advanced`. Code is in `src/`.
+Notebooks (run in Colab with data in Google Drive): `01_eda`, `02_model`, `03_advanced`, `04_uncertainty`. Code is in `src/`.
 
 ## Structure
 ```
